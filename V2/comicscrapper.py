@@ -1383,6 +1383,13 @@ def ejecutar_motor_procesamiento(directorio):
             padre_original = os.path.dirname(old_root)
             es_dos_niveles = os.path.normpath(padre_original) != os.path.normpath(directorio)
 
+            # Un volumen suelto en la raiz debe quedar dentro de la carpeta de la serie
+            if vol and not es_dos_niveles and titulo_limpio:
+                padre_serie = os.path.join(directorio, titulo_limpio)
+                os.makedirs(padre_serie, exist_ok=True)
+                padre_original = padre_serie
+                es_dos_niveles = True
+
             padre_actual = padre_original
             if es_dos_niveles:
                 if padre_original in padres_ya_renombrados:
