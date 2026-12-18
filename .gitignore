@@ -1,4 +1,5 @@
 ﻿# --- secretos (nunca subir) ---
+config.json
 .env
 .env.*
 !.env.example
@@ -15,3 +16,4 @@ desktop.ini
 *.log
 *.tmp
 *.bak
+__pycache__/
