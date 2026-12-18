@@ -1,4 +1,5 @@
 ﻿# --- secretos (nunca subir) ---
+config.json
 .env
 .env.*
 !.env.example

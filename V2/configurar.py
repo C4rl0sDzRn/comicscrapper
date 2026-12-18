@@ -40,6 +40,7 @@ def setup_inicial():
             "buscador_principal": "comicvine",
             "forzar_copia_seguridad": True,
             "borrar_basura": True,
+            "claves_rar": [],
             "rutas_comics": [ruta],
             "api_keys": {
                 "comicvine": cv_key,
@@ -80,6 +81,15 @@ def cargar_config():
                 actualizado = True
             if "rendimiento" not in config:
                 config["rendimiento"] = {"modo_escaneo_multiple": True, "hilos_simultaneos": 4, "pausa_entre_peticiones_api": 1.5}
+                actualizado = True
+            if "api_keys" not in config:
+                config["api_keys"] = {"comicvine": "", "metron": ""}
+                actualizado = True
+            if "rutas_comics" not in config:
+                config["rutas_comics"] = []
+                actualizado = True
+            if "claves_rar" not in config:
+                config["claves_rar"] = []
                 actualizado = True
             if actualizado:
                 guardar_config(config)
@@ -188,7 +198,7 @@ def gestionar_caratulas(config):
         car = config.get("caratulas", {"descargar_caratulas_hq": True, "guardar_como": "cbz_interno"})
         print("\n--- GESTIÓN DE CARÁTULAS HQ ---")
         print(f"1. [ {'X' if car.get('descargar_caratulas_hq') else ' '} ] Descargar carátulas de alta calidad")
-        print(f"2. Método de guardado: {car.get('guardar_como').upper()} (cbz_interno / carpeta_externa)")
+        print(f"2. Método de guardado: {(car.get('guardar_como') or '').upper()} (cbz_interno / carpeta_externa)")
         print("3. Volver al menú principal")
 
         opc = input("Elige una opción: ").strip()

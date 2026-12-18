@@ -11,6 +11,7 @@ import tempfile
 import threading
 import concurrent.futures
 import difflib
+import html
 import xml.etree.ElementTree as ET
 import zipfile
 import logging
@@ -55,7 +56,7 @@ METRON_TOKEN = ""
 DB_CONN = None
 
 # CANDADOS PARA MULTIHILO
-DB_LOCK = threading.Lock()
+DB_LOCK = threading.RLock()
 API_LOCK = threading.Lock()
 PRINT_LOCK = threading.Lock()
 
@@ -64,7 +65,8 @@ def tprint(mensaje, imprimir_consola=True):
     logging.info(mensaje.strip())
     if imprimir_consola:
         with PRINT_LOCK:
-            print(mensaje)
+            try: print(mensaje)
+            except UnicodeEncodeError: print(mensaje.encode("ascii", "replace").decode("ascii"))
 
 def extraer_texto_portada_ocr(ruta_imagen):
     """OCR de emergencia si el hash de la carátula falla."""
@@ -112,6 +114,34 @@ def realizar_copia_seguridad_db(directorio):
         tprint("  💾 Guardando copia de seguridad de la base de datos...")
         try: shutil.copy2(db_path, bak_path)
         except OSError: pass
+
+def desempaquetar_zip(ruta_zip, biblioteca):
+    """Coloca los cómics del zip recibido en <biblioteca>/<Serie>/Vol N."""
+    temp_dir = tempfile.mkdtemp(dir=biblioteca, prefix="temp_zip_")
+    try:
+        with zipfile.ZipFile(ruta_zip) as z:
+            z.extractall(temp_dir)
+        comics = sorted(os.path.join(rt, f)
+                       for rt, _, fnames in os.walk(temp_dir) for f in fnames
+                       if f.lower().endswith((".cbz", ".cbr")))
+        if not comics: return None
+        base = os.path.splitext(os.path.basename(comics[0]))[0]
+        m = re.search(r"(?i)\bvol\.?\s*(\d+)", base)
+        vol = m.group(1) if m else None
+        serie = re.sub(r'[\\/:*?"<>|]', "-", re.split(r"(?i)\bvol\.?\s*\d+|[#]", base)[0].strip(" -_"))
+        if not serie: serie = os.path.basename(os.path.dirname(comics[0]))
+        destino = os.path.join(biblioteca, serie)
+        if vol: destino = os.path.join(destino, f"Vol {vol}")
+        os.makedirs(destino, exist_ok=True)
+        for p in comics:
+            shutil.move(p, os.path.join(destino, os.path.basename(p)))
+        tprint(f"  📦 Desempaquetado {os.path.basename(ruta_zip)} -> {os.path.relpath(destino, biblioteca)} ({len(comics)} cómics)")
+        return os.path.join(biblioteca, serie)
+    except Exception as e:
+        tprint(f"  ❌ No se pudo desempaquetar {ruta_zip}: {e}")
+        return None
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 def iniciar_db(directorio):
     global DB_CONN
@@ -300,9 +330,9 @@ def generar_variantes_busqueda(nombre_puro, numero_volumen=None):
     return list(dict.fromkeys(variantes))
 
 def decodificar_leetspeak(texto):
-    if not re.search(r'[a-zA-Z]', texto): return texto
     mapa = {'0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't'}
-    return "".join([mapa.get(c, c) for c in texto])
+    # Solo dígitos entre letras ("B4tm4n"): así no se alteran años ni nombres con números reales
+    return re.sub(r"(?<=[a-zA-Z])[013457](?=[a-zA-Z])", lambda m: mapa[m.group()], texto)
 
 # ==========================================
 # MOTOR DE BÚSQUEDA Y CACHÉ
@@ -405,11 +435,15 @@ def descargar_caratula_hq(url_imagen):
     except Exception: return None
 
 def nombres_candidato(v, origen):
-    nombres = [v.get("name", "")]
+    nombres = [v.get("series") if origen == "mt" else v.get("name", "")]
     if origen == "cv":
         alias_raw = v.get("aliases") or ""
         nombres.extend(a.strip() for a in alias_raw.split("\n") if a.strip())
     return [n for n in nombres if n]
+
+def nombre_candidato(c, origen):
+    nombres = nombres_candidato(c, origen)
+    return nombres[0] if nombres else ""
 
 def candidato_coincide_texto(v, query_limpia, origen, exacto=False):
     for nombre in nombres_candidato(v, origen):
@@ -448,17 +482,24 @@ def procesar_candidatos(resultados, query, numero_volumen, total_comics, year_es
     validos.sort(key=lambda x: x[0])
     candidatos = [v[1] for v in validos]
 
+    if len(candidatos) > 1 and numero_issue_muestra:
+        con_issue = [c for c in candidatos
+                     if issue_existe_en_candidato(str(c.get("id")), numero_issue_muestra, origen)]
+        if len(con_issue) == 1:
+            return str(con_issue[0].get("id")), nombre_candidato(con_issue[0], origen), "alta", candidatos, "issue_verificado"
+
     if year_esperado:
         for c in candidatos:
             year = str(c.get("start_year") if origen == "cv" else c.get("year_began"))
-            if year == str(year_esperado): return str(c.get("id")), c.get("name"), "alta", candidatos, "exacto_anio"
+            if year == str(year_esperado):
+                return str(c.get("id")), nombre_candidato(c, origen), "alta" if len(candidatos) == 1 else "dudosa", candidatos, "exacto_anio"
 
     if len(candidatos) == 1:
-        return str(candidatos[0].get("id")), candidatos[0].get("name"), "alta", candidatos, "unico"
+        return str(candidatos[0].get("id")), nombre_candidato(candidatos[0], origen), "alta", candidatos, "unico"
 
     if numero_volumen and str(numero_volumen).isdigit():
         idx = int(numero_volumen) - 1
-        if 0 <= idx < len(candidatos): return str(candidatos[idx].get("id")), candidatos[idx].get("name"), "dudosa", candidatos, "indice_volumen"
+        if 0 <= idx < len(candidatos): return str(candidatos[idx].get("id")), nombre_candidato(candidatos[idx], origen), "dudosa", candidatos, "indice_volumen"
 
     if total_comics > 1:
         mejor_c = None
@@ -476,9 +517,9 @@ def procesar_candidatos(resultados, query, numero_volumen, total_comics, year_es
                 if issue_existe_en_candidato(str(mejor_c.get("id")), numero_issue_muestra, origen): confianza, metodo = "alta", "conteo_verificado"
                 else: confianza, metodo = "dudosa", "conteo_sin_verificar"
             else: confianza, metodo = "dudosa", "conteo_aproximado"
-            return str(mejor_c.get("id")), mejor_c.get("name"), confianza, candidatos, metodo
+            return str(mejor_c.get("id")), nombre_candidato(mejor_c, origen), confianza, candidatos, metodo
 
-    return str(candidatos[0].get("id")), candidatos[0].get("name"), "dudosa", candidatos, "primero_lista"
+    return str(candidatos[0].get("id")), nombre_candidato(candidatos[0], origen), "dudosa", candidatos, "primero_lista"
 
 def limpiar_ruido_nombre_serie(nombre_serie):
     n = re.sub(r"(?i)\bvol\.?\s*\d+", "", nombre_serie).strip()
@@ -526,12 +567,13 @@ def buscar_mt_id_en_metron(nombre_serie, numero_volumen="1", total_comics=1, es_
 
 def obtener_datos_volumen(cv_id):
     mapa, mapa_ann, mapa_spc, vol_info, pub, tot = {}, {}, {}, {}, None, 0
-    url = f"https://comicvine.gamespot.com/api/volume/4050-{cv_id}/?api_key={COMICVINE_API_KEY}&format=json&field_list=issues,publisher,name,count_of_issues"
+    url = f"https://comicvine.gamespot.com/api/volume/4050-{cv_id}/?api_key={COMICVINE_API_KEY}&format=json&field_list=issues,publisher,name,count_of_issues,site_detail_url"
     data = peticion_api_segura(url)
     if data and data.get("results"):
         res = data["results"]
         if isinstance(res, list): res = res[0] if res else {}
         vol_info["name"] = res.get("name")
+        vol_info["site_detail_url"] = res.get("site_detail_url")
         tot = res.get("count_of_issues") or 0
         if res.get("publisher"): pub = res.get("publisher").get("name")
         for issue in res.get("issues", []):
@@ -559,30 +601,37 @@ def obtener_datos_volumen_metron(mt_id):
     data_series = peticion_api_metron(url_series)
     if data_series:
         vol_info["name"] = data_series.get("name")
+        vol_info["site_detail_url"] = data_series.get("resource_url") or f"https://metron.cloud/series/{mt_id}/"
         tot = data_series.get("issue_count", 0)
-        pub = data_series.get("publisher", {}).get("name")
+        pub = (data_series.get("publisher") or {}).get("name")
         url_issues = f"https://metron.cloud/api/issue/?series_id={mt_id}"
-        data_issues = peticion_api_metron(url_issues)
-        if data_issues and data_issues.get("results"):
+        vistas = set()
+        while url_issues and url_issues not in vistas:
+            vistas.add(url_issues)
+            data_issues = peticion_api_metron(url_issues)
+            if not data_issues or not data_issues.get("results"): break
             for issue in data_issues["results"]:
                 num = str(issue.get("number", "")).strip().lstrip("0") or "0"
                 iss_id = issue.get("id")
-                name_low = str(issue.get("issue_name", "")).lower() + " " + str(issue.get("name", "")).lower()
+                name_low = str(issue.get("issue_name") or issue.get("issue") or "").lower() + " " + str(issue.get("name", "")).lower()
                 if "annual" in name_low: mapa_ann[num] = iss_id
                 elif "special" in name_low: mapa_spc[num] = iss_id
                 else: mapa[num] = iss_id
+            url_issues = data_issues.get("next")
     return (mapa, mapa_ann, mapa_spc, vol_info, pub, tot)
 
 def consultar_metron_issue(issue_id):
     url = f"https://metron.cloud/api/issue/{issue_id}/"
     data = peticion_api_metron(url)
     if not data: return None
+    titulo = data.get("issue_name") or data.get("title") or data.get("name")
+    if isinstance(titulo, list): titulo = titulo[0] if titulo else ""
     cv_issue = {
         "issue_number": data.get("number"),
-        "name": data.get("issue_name") or data.get("name"),
+        "name": titulo,
         "cover_date": data.get("cover_date"),
         "description": data.get("desc"),
-        "site_detail_url": f"https://metron.cloud/issue/{data.get('id')}/",
+        "site_detail_url": data.get("resource_url") or f"https://metron.cloud/issue/{data.get('id')}/",
         "image_url": data.get("image"),
         "person_credits": [],
         "character_credits": [],
@@ -591,7 +640,11 @@ def consultar_metron_issue(issue_id):
         "volume": {"name": data.get("series", {}).get("name") if isinstance(data.get("series"), dict) else data.get("series"),
                    "id": data.get("series", {}).get("id") if isinstance(data.get("series"), dict) else data.get("series")}
     }
-    for c in data.get("credits", []): cv_issue["person_credits"].append({"name": c.get("creator"), "role": c.get("role", {}).get("name")})
+    for c in data.get("credits", []):
+        rol = c.get("role")
+        if isinstance(rol, dict): rol = [rol]
+        roles = ", ".join(str(r.get("name") or "") for r in (rol or []) if isinstance(r, dict))
+        cv_issue["person_credits"].append({"name": c.get("creator"), "role": roles})
     for c in data.get("characters", []): cv_issue["character_credits"].append({"name": c.get("name")})
     for arc in data.get("arcs", []): cv_issue["story_arc_credits"].append({"name": arc.get("name")})
     return cv_issue
@@ -614,7 +667,10 @@ def extraer_numero_issue_del_nombre(nombre_archivo):
         return num_str
 
     if "annual" in nombre_archivo.lower() or "anual" in nombre_archivo.lower():
-        m = re.search(r"(?:annual|anual)\D*(\d+)", nombre_archivo, re.I)
+        m = re.search(r"(?:#|n[º°])\s*(\d+(?:\.\d+)?)", nombre_archivo, re.I)
+        if not m:
+            m = re.search(r"(?:annual|anual)\D*(\d+)", nombre_archivo, re.I)
+            if m and re.fullmatch(r"(19|20)\d{2}", m.group(1)): m = None
         return limpiar_decimales(m.group(1)) if m else "1"
     m = re.search(r"(?:#|n[º°]|issue\s*)\s*(\d+(?:\.\d+)?)", nombre_archivo, re.I)
     if m: return limpiar_decimales(m.group(1))
@@ -622,8 +678,9 @@ def extraer_numero_issue_del_nombre(nombre_archivo):
     nombre_limpio = os.path.splitext(nombre_archivo)[0]
     nombre_limpio = re.sub(r"[\(\[]\d{4}[\]\)]", "", nombre_limpio)
     nombre_limpio = re.sub(r"(?i)\b(?:vol\.?|volume|volumen|v)\s*\d+", "", nombre_limpio)
-    nums = re.findall(r"(?<![a-zA-Z])(\d+(?:\.\d+)?)(?![a-zA-Z])", nombre_limpio)
-    return limpiar_decimales(nums[-1]) if nums else "1"
+    nums = [n for n in re.findall(r"(?<![a-zA-Z])(\d+(?:\.\d+)?)(?![a-zA-Z])", nombre_limpio)
+            if not re.fullmatch(r"(19|20)\d{2}", n)]
+    return limpiar_decimales(nums[0]) if nums else "1"
 
 def extraer_issue_id_explicito(nombre_archivo):
     m = re.search(r"\[issue-(\d+)\]", nombre_archivo, re.I)
@@ -752,7 +809,10 @@ def extraer_primera_imagen(ruta_comic):
             shutil.copy(origen_path, tmp.name)
             shutil.rmtree(temp_dir)
             return tmp.name
-    except Exception: return None
+    except Exception:
+        if 'temp_dir' in locals() and os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        return None
     return None
 
 def calcular_phash_archivo(ruta_imagen):
@@ -797,7 +857,7 @@ def resolver_por_caratula(candidatos, ruta_comic_local, origen="cv"):
         
         # 🚀 BONUS OCR: Si el nombre del candidato o el año están impresos en la portada, reducimos la distancia (mejoramos el match)
         if texto_ocr:
-            nombre_c_limpio = limpiar_nombre_busqueda(c.get("name", "")).lower()
+            nombre_c_limpio = limpiar_nombre_busqueda(nombre_candidato(c, origen)).lower()
             year_c = str(c.get("start_year") or c.get("year_began") or "")
             if nombre_c_limpio and nombre_c_limpio in texto_ocr: dist -= 5
             if year_c and year_c in texto_ocr: dist -= 3
@@ -806,8 +866,8 @@ def resolver_por_caratula(candidatos, ruta_comic_local, origen="cv"):
 
     UMBRAL_CONFIANZA = 12 # Umbral un poco más tolerante gracias al OCR
     if mejor and menor_dist <= UMBRAL_CONFIANZA:
-        tprint(f"  ✅ Carátula/OCR confirma: '{mejor.get('name')}' (distancia calculada {menor_dist}).")
-        return str(mejor.get("id")), mejor.get("name")
+        tprint(f"  ✅ Carátula/OCR confirma: '{nombre_candidato(mejor, origen)}' (distancia calculada {menor_dist}).")
+        return str(mejor.get("id")), nombre_candidato(mejor, origen)
 
     tprint(f"  ⚠️  Ninguna carátula coincide con confianza (mejor distancia: {menor_dist}). Queda manual.")
     return None, None
@@ -842,10 +902,28 @@ def convertir_real_cbr_a_cbz(ruta_archivo):
         if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
         os.makedirs(temp_dir, exist_ok=True)
         tprint(f"  🔄 Convirtiendo a CBZ: {os.path.basename(ruta_archivo)}")
-
         res = subprocess.run(["unrar", "e", "-inul", ruta_archivo, temp_dir + "/"], capture_output=True)
         if res.returncode != 0 or not os.listdir(temp_dir):
+            for clave in CONFIG_GENERAL.get("claves_rar", []):
+                if not clave: continue  # -p vacio preguntaria por terminal y colgaria el proceso
+                shutil.rmtree(temp_dir)
+                os.makedirs(temp_dir)
+                res = subprocess.run(["unrar", "e", "-inul", "-o+", f"-p{clave}", ruta_archivo, temp_dir + "/"], capture_output=True)
+                if res.returncode == 0 and os.listdir(temp_dir): break
+        if res.returncode != 0 or not os.listdir(temp_dir):
             subprocess.run(["unzip", "-q", ruta_archivo, "-d", temp_dir + "/"], capture_output=True)
+
+        if res.returncode != 0 or not os.listdir(temp_dir):
+            sietez = (shutil.which("7zz") or shutil.which("7z") or shutil.which("7za")
+                      or os.path.expanduser("~/bin/7zz"))
+            if os.path.exists(sietez):
+                for clave in [None] + CONFIG_GENERAL.get("claves_rar", []):
+                    shutil.rmtree(temp_dir)
+                    os.makedirs(temp_dir)
+                    cmd = [sietez, "x", "-y", f"-o{temp_dir}", ruta_archivo]
+                    if clave: cmd.insert(3, f"-p{clave}")
+                    res = subprocess.run(cmd, capture_output=True)
+                    if res.returncode == 0 and os.listdir(temp_dir): break
 
         archivos_extraidos = []
         for rt, _, fnames in os.walk(temp_dir):
@@ -853,11 +931,12 @@ def convertir_real_cbr_a_cbz(ruta_archivo):
 
         if not archivos_extraidos:
             shutil.rmtree(temp_dir)
+            tprint(f"  🔒 No se pudo extraer {os.path.basename(ruta_archivo)}: RAR protegido, contraseña no en la lista o archivo dañado. Se deja intacto.")
             return ruta_archivo
 
         with zipfile.ZipFile(ruta_cbz, "w", zipfile.ZIP_DEFLATED) as z_out:
             for ruta_img in archivos_extraidos:
-                z_out.write(ruta_img, os.path.basename(ruta_img))
+                z_out.write(ruta_img, os.path.relpath(ruta_img, temp_dir).replace(os.sep, "/"))
 
         shutil.rmtree(temp_dir)
         try:
@@ -875,14 +954,35 @@ def convertir_real_cbr_a_cbz(ruta_archivo):
 def traducir_texto(texto):
     if not texto or len(texto.strip()) < 5: return texto
     try:
-        url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=es&dt=t&q=" + quote(texto)
-        req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urlopen(req, timeout=10) as r:
+        url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=es&q=" + quote(texto)
+        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=15) as r:
             data = json.loads(r.read().decode("utf-8"))
-            return "".join([s[0] for s in data[0] if s[0]])
-    except Exception: return texto
+        if isinstance(data, list) and data and isinstance(data[0], str):
+            return "".join(data)
+    except Exception: pass
 
-def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volumen, numero_issue_forzado, publisher_volumen, total_issues, is_annual, is_special, ruta_caratula=None):
+    # Plan B: MyMemory admite maximo 500 caracteres por peticion
+    try:
+        trozos, actual = [], ""
+        for frase in re.split(r"(?<=[.!?])\s+", texto):
+            if len(actual) + len(frase) > 450 and actual:
+                trozos.append(actual); actual = ""
+            actual = (actual + " " + frase).strip()
+        if actual: trozos.append(actual)
+        salida = []
+        for trozo in trozos:
+            for parte in [trozo[i:i+450] for i in range(0, len(trozo), 450)]:
+                url = "https://api.mymemory.translated.net/get?q=" + quote(parte) + "&langpair=en%7Ces"
+                with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=15) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                salida.append(d["responseData"]["translatedText"])
+        if salida: return " ".join(salida)
+    except Exception: pass
+
+    tprint("  ⚠️  No se pudo traducir el Summary; se deja en el idioma original.")
+    return texto
+
+def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volumen, numero_issue_forzado, publisher_volumen, total_issues, is_annual, is_special, ruta_caratula=None, url_serie=None):
     try:
         root = None
         try:
@@ -915,10 +1015,11 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
         if not title or str(title).lower().startswith("issue #"):
             title = re.sub(r"\[issue-\d+\]|\[cv-\d+\]|\[mt-\d+\]", "", os.path.basename(ruta_cbz).replace(".cbz", ""), flags=re.I).strip()
         set_tag("Title", title)
-        set_tag("Publisher", publisher_volumen or "Marvel")
-        set_tag("AgeRating", mapear_age_rating(info_issue.get("rated")))
+        if publisher_volumen: set_tag("Publisher", publisher_volumen)
+        if info_issue.get("rated"): set_tag("AgeRating", mapear_age_rating(info_issue["rated"]))
         set_tag("LanguageISO", "es")
-        set_tag("Web", info_issue.get("site_detail_url", ""))
+        enlaces = [url_serie, info_issue.get("site_detail_url", "")]
+        set_tag("Web", ", ".join(str(e).strip() for e in enlaces if e))
         
         year = None
         if info_issue.get("cover_date"):
@@ -931,7 +1032,8 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
         summary = info_issue.get("description")
         traducido = False
         if summary:
-            summary_clean = re.sub("<.*?>", "", summary)
+            summary_clean = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", summary)).split())
+            summary_clean = re.split(r"(?i)List of covers and their creators", summary_clean)[0].strip()
             summary_trans = traducir_texto(summary_clean)
             if summary_trans != summary_clean: traducido = True
             set_tag("Summary", summary_trans)
@@ -948,6 +1050,11 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
             elif "letter" in role: letterers.append(name)
             elif "edit" in role: editors.append(name)
             
+        if info_issue.get("person_credits"):
+            for tag, valor in (("Writer", writers), ("Penciller", pencillers),
+                               ("Inker", inkers), ("Colorist", colorists)):
+                viejo = root.find(tag)
+                if not valor and viejo is not None: root.remove(viejo)
         set_tag("Writer", ", ".join(writers))
         set_tag("Penciller", ", ".join(pencillers))
         set_tag("Inker", ", ".join(inkers))
@@ -959,7 +1066,8 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
         arcs = [arc.get("name") for arc in info_issue.get("story_arc_credits", []) if arc.get("name")]
         if arcs:
             set_tag("StoryArc", arcs[0])
-            set_tag("AlternateSeries", arcs[0]) # Kavita creará una colección de lectura con el nombre del evento
+            set_tag("AlternativeSeries", arcs[0]) # Kavita crea una lista de lectura con el evento
+            set_tag("SeriesGroup", ", ".join(arcs)) # Kavita crea colecciones si la biblioteca lo permite
             
         tags = list(set(chars + arcs + [serie_nombre]))
         set_tag("Characters", ", ".join(chars))
@@ -979,7 +1087,7 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
                 seen_files.add("0000_Cover_HQ.jpg")
                 
             for item in z_in.infolist():
-                if item.filename == "ComicInfo.xml" or ".DS_Store" in item.filename or item.filename.startswith("._"): continue
+                if item.filename == "ComicInfo.xml" or ".DS_Store" in item.filename or os.path.basename(item.filename).startswith("._"): continue
                 if item.filename not in seen_files:
                     z_out.writestr(item, z_in.read(item.filename))
                     seen_files.add(item.filename)
@@ -998,6 +1106,8 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
         return False, False, None
 
 def renombrar_archivo_nativo(ruta_cbz, serie_nombre, numero_volumen, numero_issue, year, is_annual, is_special):
+    if re.search(r"(?i)(integral|todo en 1|omnibus|tpb)", os.path.basename(ruta_cbz)):
+        return ruta_cbz, False
     carpeta = os.path.dirname(ruta_cbz)
     parts = str(numero_issue).split(".")
     num_val = parts[0].zfill(3) + (f".{parts[1]}" if len(parts) > 1 else "")
@@ -1025,6 +1135,22 @@ def renombrar_archivo_nativo(ruta_cbz, serie_nombre, numero_volumen, numero_issu
 # ==========================================
 # MÓDULO DE TAREA INDIVIDUAL (MULTIHILO)
 # ==========================================
+def ya_existe_issue(root, ruta_actual, serie, numero):
+    """Busca en la misma carpeta otro CBZ con la misma serie y numero."""
+    for nombre in sorted(os.listdir(root)):
+        if not nombre.lower().endswith(".cbz"): continue
+        ruta = os.path.join(root, nombre)
+        if os.path.abspath(ruta) == os.path.abspath(ruta_actual): continue
+        try:
+            with zipfile.ZipFile(ruta) as z:
+                if "ComicInfo.xml" not in z.namelist(): continue
+                x = ET.fromstring(z.read("ComicInfo.xml"))
+            if (limpiar_nombre_busqueda(x.findtext("Series") or "") == limpiar_nombre_busqueda(serie or "")
+                    and str(x.findtext("Number") or "").lstrip("0") == str(numero).lstrip("0")):
+                return nombre
+        except Exception: pass
+    return None
+
 def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp, mt_id_carp, imprimir_consola=True):
     r_orig = os.path.join(root, file)
     fl = file.lower()
@@ -1045,7 +1171,7 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
                 cursor = DB_CONN.cursor()
                 cursor.execute("SELECT cv_id FROM archivos WHERE ruta_relativa = ?", (ruta_relativa,))
                 row = cursor.fetchone()
-            if row and row[0].isdigit(): iss_id_exp = row[0]
+            if row and row[0] and str(row[0]).isdigit(): iss_id_exp = str(row[0])
 
         is_ann = "annual" in fl or "anual" in fl
         is_spc = "special" in fl or "one-shot" in fl
@@ -1061,7 +1187,8 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
                 fuente = "mt"
             if info and info.get("volume", {}).get("id"):
                 vol_id = info["volume"]["id"]
-                _, _, _, _, pub_v, tot_iss = obtener_datos_volumen(vol_id)
+                _, _, _, info_iss_tmp, pub_v, tot_iss = (obtener_datos_volumen(vol_id) if fuente == "cv"
+                                                        else obtener_datos_volumen_metron(vol_id))
                 info_iss = info
                 
                 # 🚀 PROPAGACIÓN INVERSA (De Archivo a Carpeta)
@@ -1102,28 +1229,26 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
                         fuente = "mt"
         
         nombre_oficial_serie = sb_pura
+        url_serie = (info_iss_tmp or {}).get("site_detail_url") if 'info_iss_tmp' in locals() else None
         url_cover_hq = None
         
         if iss_id:
             if fuente == "cv":
                 info_iss = consultar_comic_vine_issue(iss_id) or {}
                 if info_iss.get("volume") and info_iss["volume"].get("name"): nombre_oficial_serie = info_iss["volume"]["name"]
-                url_cover_hq = info_iss.get("image", {}).get("original_url")
+                url_cover_hq = (info_iss.get("image") or {}).get("original_url")
             else:
                 info_iss = consultar_metron_issue(iss_id) or {}
                 if info_iss.get("volume") and info_iss["volume"].get("name"): nombre_oficial_serie = info_iss["volume"]["name"]
                 url_cover_hq = info_iss.get("image_url")
         elif cv_id_carp or mt_id_carp:
-            iss_id = "HEREDADO"
-            fuente = "herencia"
-            info_iss = {
-                "issue_number": n_iss,
-                "name": f"Issue #{n_iss}",
-                "description": "Issue huérfano en la API. Metadatos básicos propagados desde el volumen padre."
-            }
-            if 'info_iss_tmp' in locals() and info_iss_tmp and info_iss_tmp.get("name"):
-                nombre_oficial_serie = info_iss_tmp.get("name")
-            tprint(f"  🧬 [{file}] Número huérfano en API. Propagando identidad de la carpeta '{nombre_oficial_serie}'...", imprimir_consola)
+            tprint(f"  🟡 [{file}] Issue {n_iss} sin confirmar en la API. Archivo intacto; usa 'review' o 'doctor'.\n", imprimir_consola)
+            return None
+
+        duplicado = ya_existe_issue(root, r_orig, nombre_oficial_serie, n_iss)
+        if duplicado:
+            tprint(f"  ♻️  [{file}] Ya existe '{duplicado}' para {nombre_oficial_serie} #{n_iss}. Se deja intacto.\n", imprimir_consola)
+            return None
 
         r_orig = convertir_real_cbr_a_cbz(r_orig)
 
@@ -1132,7 +1257,7 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
             if conf_caratulas.get("descargar_caratulas_hq") and url_cover_hq:
                 temp_cover_path = descargar_caratula_hq(url_cover_hq)
 
-            ok, trad, year = inyectar_metadatos_oficiales(r_orig, info_iss, nombre_oficial_serie, v_num, n_iss, pub_v, tot_iss, is_ann, is_spc, temp_cover_path)
+            ok, trad, year = inyectar_metadatos_oficiales(r_orig, info_iss, nombre_oficial_serie, v_num, n_iss, pub_v, tot_iss, is_ann, is_spc, temp_cover_path, url_serie=url_serie)
             if ok:
                 if trad: tprint(f"  🇪🇸 [{file}] Summary traducido al español.", imprimir_consola)
                 r_orig, renombrado = renombrar_archivo_nativo(r_orig, nombre_oficial_serie, v_num, n_iss, year, is_ann, is_spc)
@@ -1274,7 +1399,7 @@ def ejecutar_motor_procesamiento(directorio):
 
             old_root_actual = os.path.join(padre_actual, os.path.basename(old_root))
 
-            if es_dos_niveles and vol: nuevo_nombre_hijo = f"Vol {vol}"
+            if vol: nuevo_nombre_hijo = f"Vol {vol}"
             elif es_dos_niveles: nuevo_nombre_hijo = os.path.basename(old_root_actual)
             else: nuevo_nombre_hijo = titulo_limpio
 
@@ -1294,10 +1419,11 @@ def ejecutar_motor_procesamiento(directorio):
                     cursor = DB_CONN.cursor()
                     cursor.execute("UPDATE OR REPLACE series SET ruta_carpeta = ?, nombre_oficial = ? WHERE ruta_carpeta = ?",
                                    (new_rel, true_name, old_rel))
-                    cursor.execute("SELECT ruta_relativa FROM archivos WHERE ruta_relativa LIKE ?", (old_rel + "%",))
+                    cursor.execute("SELECT ruta_relativa FROM archivos WHERE ruta_relativa = ? OR ruta_relativa LIKE ? OR ruta_relativa LIKE ?",
+                                   (old_rel, old_rel + os.sep + "%", old_rel + "/%"))
                     for row in cursor.fetchall():
                         vieja_ruta = row[0]
-                        if vieja_ruta == old_rel or vieja_ruta.startswith(old_rel + os.sep):
+                        if vieja_ruta == old_rel or vieja_ruta.startswith((old_rel + os.sep, old_rel + "/")):
                             nueva_ruta_archivo = new_rel + vieja_ruta[len(old_rel):]
                             cursor.execute("UPDATE OR REPLACE archivos SET ruta_relativa = ? WHERE ruta_relativa = ?",
                                            (nueva_ruta_archivo, vieja_ruta))
@@ -1307,6 +1433,7 @@ def ejecutar_motor_procesamiento(directorio):
     tprint("\n🗄️  Realizando mantenimiento (VACUUM) de la base de datos...")
     with DB_LOCK:
         cursor = DB_CONN.cursor()
+        DB_CONN.commit()
         cursor.execute("VACUUM")
         DB_CONN.commit()
 
@@ -1455,8 +1582,58 @@ def resetear_carpeta(objetivo, dir_base_elegido):
             try: os.remove(json_path)
             except OSError: pass
         cursor.execute("DELETE FROM series WHERE ruta_carpeta = ?", (ruta_relativa,))
-        cursor.execute("DELETE FROM archivos WHERE ruta_relativa LIKE ?", (ruta_relativa + "%",))
+        cursor.execute("DELETE FROM archivos WHERE ruta_relativa = ? OR ruta_relativa LIKE ? OR ruta_relativa LIKE ?",
+                       (ruta_relativa, ruta_relativa + os.sep + "%", ruta_relativa + "/%"))
         DB_CONN.commit()
+
+def listar_duplicados(directorio):
+    """Agrupa CBZ y CBR de la biblioteca por serie + numero."""
+    grupos = {}
+    for root, dirs, files in os.walk(directorio):
+        for nombre in sorted(files):
+            ext = os.path.splitext(nombre)[1].lower()
+            if ext not in (".cbz", ".cbr"): continue
+            ruta = os.path.join(root, nombre)
+            if ext == ".cbz":
+                try:
+                    with zipfile.ZipFile(ruta) as z:
+                        if "ComicInfo.xml" not in z.namelist(): continue
+                        x = ET.fromstring(z.read("ComicInfo.xml"))
+                    serie = x.findtext("Series") or ""
+                    numero = x.findtext("Number") or ""
+                except Exception: continue
+            else:
+                serie, _ = obtener_serie_y_volumen(root, directorio)
+                numero = extraer_numero_issue_del_nombre(nombre)
+            clave = (limpiar_nombre_busqueda(serie), str(numero).lstrip("0"))
+            if not clave[0] or not clave[1]: continue
+            grupos.setdefault(clave, []).append(ruta)
+    return {k: v for k, v in grupos.items() if len(v) > 1}
+
+def comando_duplicados(config):
+    total = 0
+    for ruta_base in config.get("rutas_comics", []):
+        if not os.path.exists(ruta_base): continue
+        for (serie, numero), rutas in sorted(listar_duplicados(ruta_base).items()):
+            total += 1
+            print(f"\n♻️  {serie} #{numero}: {len(rutas)} archivos")
+            for i, p in enumerate(rutas, 1):
+                print(f"   [{i}] {os.path.relpath(p, ruta_base)} ({round(os.path.getsize(p)/1048576, 1)} MB)")
+            while True:
+                resp = input("   (M)antener el primero y borrar el resto / numero a borrar / (S)altar / (Q)salir -> ").strip().lower()
+                if resp in ("m", "s", "q") or resp.isdigit(): break
+                print("   Opcion no valida.")
+            if resp == "q": return
+            if resp == "s": continue
+            borrar = rutas[1:] if resp == "m" else [rutas[int(resp) - 1]] if 1 <= int(resp) <= len(rutas) else []
+            for p in borrar:
+                try:
+                    os.remove(p)
+                    print(f"   🗑️  Borrado: {os.path.relpath(p, ruta_base)}")
+                except OSError as e:
+                    print(f"   ❌ No se pudo borrar {p}: {e}")
+    if total == 0:
+        print("\n✨ No hay duplicados por serie + numero.")
 
 def comando_doctor(config):
     metodos_debiles = ("primero_lista", "indice_volumen", "conteo_aproximado", "conteo_sin_verificar")
@@ -1504,18 +1681,25 @@ def comando_doctor(config):
 def main():
     try:
         config = cargar_configuracion()
-        valid_commands = ["start", "review", "fix", "set-id", "doctor"]
+        valid_commands = ["start", "review", "fix", "set-id", "doctor", "duplicados"]
         if len(sys.argv) < 2 or sys.argv[1].lower() not in valid_commands:
-            print("\n🦇 Uso: comicscrapper.py [start|review|fix|set-id|doctor]")
+            print("\n🦇 Uso: comicscrapper.py [start|review|fix|set-id|doctor|duplicados]")
             sys.exit(1)
 
         cmd = sys.argv[1].lower()
+
+        if cmd == "duplicados":
+            comando_duplicados(config)
+            sys.exit(0)
 
         if cmd == "doctor":
             comando_doctor(config)
             sys.exit(0)
 
         if cmd == "fix" or cmd == "set-id":
+            if len(sys.argv) < 3 or (cmd == "set-id" and len(sys.argv) < 4) or not config.get("rutas_comics"):
+                print("Uso: comicscrapper.py fix <ruta> | set-id <ruta> <id> (configura antes al menos una ruta)")
+                sys.exit(1)
             objetivo = os.path.abspath(sys.argv[2])
             dir_base_elegido = config.get("rutas_comics", [])[0]
             for ruta in config.get("rutas_comics", []):
@@ -1527,7 +1711,11 @@ def main():
             ruta_relativa = os.path.relpath(objetivo, dir_base_elegido)
             with DB_LOCK:
                 cursor = DB_CONN.cursor()
-                cursor.execute("DELETE FROM api_cache")
+                cursor.execute("SELECT cv_id, mt_id FROM series WHERE ruta_carpeta = ?", (ruta_relativa,))
+                fila = cursor.fetchone()
+                for id_serie in (fila or ()):
+                    if id_serie:
+                        cursor.execute("DELETE FROM api_cache WHERE url LIKE ?", (f"%{id_serie}%",))
 
                 if cmd == "fix":
                     if os.path.isfile(objetivo):
@@ -1541,8 +1729,9 @@ def main():
                     if os.path.isfile(objetivo):
                         cursor.execute("REPLACE INTO archivos (ruta_relativa, cv_id, mtime) VALUES (?, ?, ?)", (ruta_relativa, nuevo_id, 0))
                     else:
-                        cursor.execute("REPLACE INTO series (ruta_carpeta, cv_id, mt_id, nombre_oficial) VALUES (?, ?, ?, ?)",
-                                       (ruta_relativa, nuevo_id, None, os.path.basename(objetivo)))
+                        guardar_metadatos_carpeta(objetivo, dir_base_elegido, nuevo_id, None,
+                                                   os.path.basename(objetivo),
+                                                   extraer_numero_volumen(os.path.basename(objetivo)), metodo="manual")
                     DB_CONN.commit()
             print("  ✅ Todo listo. Ejecuta 'python3 comicscrapper.py start'.")
             sys.exit(0)
@@ -1550,22 +1739,33 @@ def main():
         rutas_a_procesar = config.get("rutas_comics", [])
         for arg in sys.argv[2:]:
             if not arg.startswith("--"):
-                rutas_a_procesar = [arg]
+                if arg.lower().endswith(".zip") and os.path.isfile(arg):
+                    raiz = desempaquetar_zip(arg, config.get("rutas_comics", [os.getcwd()])[0])
+                    if raiz: rutas_a_procesar = [raiz]
+                elif os.path.isfile(arg):
+                    tprint(f"  ⚠️  {arg} es un archivo suelto; se esperaba una carpeta o un .zip. Se omite.")
+                    rutas_a_procesar = []
+                else:
+                    rutas_a_procesar = [arg]
                 break
 
         for directorio_base in rutas_a_procesar:
             if not os.path.exists(directorio_base): continue
-            print(f"\n🚀 PROCESANDO RUTA: {directorio_base}")
-            limpiar_basura(directorio_base)
-            realizar_copia_seguridad_db(directorio_base)
+            tprint(f"\n🚀 PROCESANDO RUTA: {directorio_base}")
+            if config.get("borrar_basura", True): limpiar_basura(directorio_base)
+            if config.get("forzar_copia_seguridad", True): realizar_copia_seguridad_db(directorio_base)
 
+            sin_terminal = "--no-input" in sys.argv or not sys.stdin.isatty()
+            if sin_terminal: tprint("  ⏭️  Sin terminal: se omite el asistente manual.")
             if cmd == "start":
                 while True:
                     ejecutar_motor_procesamiento(directorio_base)
+                    if sin_terminal: break
                     cp, ap = escanear_solo_pendientes(directorio_base)
                     if not lanzar_asistente_manual(cp, ap, directorio_base):
                         break
             elif cmd == "review":
+                if sin_terminal: continue
                 while True:
                     cp, ap = escanear_solo_pendientes(directorio_base)
                     if lanzar_asistente_manual(cp, ap, directorio_base):
