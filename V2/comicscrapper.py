@@ -658,6 +658,15 @@ def resolver_issue_id_y_datos(cv_id, mt_id, numero_issue, es_annual=False, es_sp
     if es_special: return mapa_spc.get(num), vol_info, pub, tot
     return mapa.get(num), vol_info, pub, tot
 
+def numero_api_coincide(num_api, num_archivo):
+    """Compara números de issue tolerando ceros a la izquierda."""
+    a, b = str(num_api or "").strip().lower(), str(num_archivo or "").strip().lower()
+    if not a or not b: return True
+    if a == b: return True
+    if a.lstrip("0").isdigit() and b.lstrip("0").isdigit():
+        return a.lstrip("0") == b.lstrip("0")
+    return False
+
 def extraer_numero_issue_del_nombre(nombre_archivo):
     def limpiar_decimales(num_str):
         if "." in num_str:
@@ -1205,6 +1214,9 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
             if not info and METRON_TOKEN:
                 info = consultar_metron_issue(iss_id)
                 fuente = "mt"
+            if info and n_iss and not (is_ann or is_spc) and not numero_api_coincide(info.get("issue_number"), n_iss):
+                tprint(f"  🟡 [{file}] El ID {iss_id} devuelve el #{info.get('issue_number')} pero el archivo es #{n_iss}. Identificación dudosa: archivo intacto.\n", imprimir_consola)
+                return None
             if info and info.get("volume", {}).get("id"):
                 vol_id = info["volume"]["id"]
                 _, _, _, info_iss_tmp, pub_v, tot_iss = (obtener_datos_volumen(vol_id) if fuente == "cv"
@@ -1225,6 +1237,10 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
             iss_id, info_iss_tmp, pub_v, tot_iss = resolver_issue_id_y_datos(cv_id_carp, mt_id_carp, n_iss, is_ann, is_spc)
             fuente = "cv" if cv_id_carp else "mt"
 
+            if iss_id and info_iss_tmp and n_iss and not (is_ann or is_spc) and not numero_api_coincide(info_iss_tmp.get("issue_number"), n_iss):
+                tprint(f"  🟡 [{file}] La API devuelve el #{info_iss_tmp.get('issue_number')} pero el archivo es #{n_iss}. Identificación dudosa: archivo intacto.\n", imprimir_consola)
+                return None
+
             if (cv_id_carp or mt_id_carp) and not (is_ann or is_spc):
                 registrar_intento_resolucion(root, directorio_base, exito=bool(iss_id))
 
@@ -1233,6 +1249,9 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
                 if not mt_fallback: mt_fallback, _, _, _, _ = buscar_mt_id_en_metron(sb_pura, v_num, 1, is_ann, is_spc)
                 if mt_fallback:
                     iss_id, info_iss_tmp, pub_v, tot_iss = resolver_issue_id_y_datos(None, mt_fallback, n_iss, is_ann, is_spc)
+                    if iss_id and info_iss_tmp and n_iss and not (is_ann or is_spc) and not numero_api_coincide(info_iss_tmp.get("issue_number"), n_iss):
+                        tprint(f"  🟡 [{file}] Metron devuelve el #{info_iss_tmp.get('issue_number')} pero el archivo es #{n_iss}. Identificación dudosa: archivo intacto.\n", imprimir_consola)
+                        return None
                     if iss_id:
                         fuente = "mt"
                         if not mt_id_carp: guardar_metadatos_carpeta(root, directorio_base, cv_id_carp, mt_fallback, sb_pura, v_num, metodo="propagacion_mt")

@@ -34,6 +34,11 @@ class AnalisisNombres(unittest.TestCase):
         self.assertEqual(cs.decodificar_leetspeak("Star Wars 3PO"), "Star Wars 3PO")
         self.assertEqual(cs.decodificar_leetspeak("B4tm4n"), "Batman")
 
+    def test_numero_api_coincide_ignora_ceros(self):
+        self.assertTrue(cs.numero_api_coincide("1", "001"))
+        self.assertTrue(cs.numero_api_coincide("133", None))
+        self.assertFalse(cs.numero_api_coincide("133", "010"))
+
 
 class Emparejamiento(unittest.TestCase):
     def _candidatos(self):
@@ -506,6 +511,40 @@ class SinConfirmacion(unittest.TestCase):
                 self.assertEqual(f.read(), antes)
             self.assertEqual(sorted(f for f in os.listdir(carp) if not f.startswith(".")),
                              ["Absolute Batman #25.cbz"])
+            conn.close()
+
+    def test_numero_distinto_no_renombra_ni_toca_el_archivo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "comics")
+            carp = os.path.join(base, "Trials of X")
+            os.makedirs(carp)
+            nombre = "Trials of X #010.cbz"
+            ruta = os.path.join(carp, nombre)
+            with zipfile.ZipFile(ruta, "w") as z:
+                z.writestr("pagina.jpg", b"x")
+            with open(ruta, "rb") as f:
+                antes = f.read()
+
+            conn = sqlite3.connect(":memory:", check_same_thread=False)
+            conn.execute("CREATE TABLE archivos (ruta_relativa TEXT PRIMARY KEY, cv_id TEXT, mtime REAL)")
+            conn.execute("""CREATE TABLE series (ruta_carpeta TEXT PRIMARY KEY, cv_id TEXT, mt_id TEXT,
+                            nombre_oficial TEXT, metodo TEXT, fecha_asignacion REAL,
+                            total_intentos INTEGER DEFAULT 0, total_fallos INTEGER DEFAULT 0,
+                            sospechosa INTEGER DEFAULT 0, pendiente_confirmar INTEGER DEFAULT 0)""")
+            conn.execute("INSERT INTO archivos (ruta_relativa, cv_id, mtime) VALUES (?, ?, ?)",
+                         (os.path.join("Trials of X", nombre), "13106", 0))
+            conn.commit()
+            issue = {"issue_number": "133", "volume": {"id": 99, "name": "The Trials of Shazam!"},
+                     "name": "Fantastic Four"}
+            with mock.patch.multiple(cs, DB_CONN=conn, COMICVINE_API_KEY="FAKE", METRON_TOKEN="",
+                                     CONFIG_GENERAL={"rendimiento": {}, "caratulas": {}},
+                                     consultar_comic_vine_issue=lambda i: issue):
+                res = cs.procesar_un_archivo(carp, nombre, base, [nombre], None, None, False)
+
+            self.assertIsNone(res)
+            with open(ruta, "rb") as f:
+                self.assertEqual(f.read(), antes)
+            self.assertEqual(os.listdir(carp), [nombre])
             conn.close()
 
 
