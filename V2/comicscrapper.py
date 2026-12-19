@@ -567,7 +567,7 @@ def buscar_mt_id_en_metron(nombre_serie, numero_volumen="1", total_comics=1, es_
 
 def obtener_datos_volumen(cv_id):
     mapa, mapa_ann, mapa_spc, vol_info, pub, tot = {}, {}, {}, {}, None, 0
-    url = f"https://comicvine.gamespot.com/api/volume/4050-{cv_id}/?api_key={COMICVINE_API_KEY}&format=json&field_list=issues,publisher,name,count_of_issues,site_detail_url"
+    url = f"https://comicvine.gamespot.com/api/volume/4050-{cv_id}/?api_key={COMICVINE_API_KEY}&format=json&field_list=publisher,name,count_of_issues,site_detail_url"
     data = peticion_api_segura(url)
     if data and data.get("results"):
         res = data["results"]
@@ -576,14 +576,29 @@ def obtener_datos_volumen(cv_id):
         vol_info["site_detail_url"] = res.get("site_detail_url")
         tot = res.get("count_of_issues") or 0
         if res.get("publisher"): pub = res.get("publisher").get("name")
-        for issue in res.get("issues", []):
-            num = str(issue.get("issue_number", "")).strip().lstrip("0") or "0"
-            iss_id = issue.get("id")
-            name_low = str(issue.get("name", "")).lower()
-            url_low = str(issue.get("site_detail_url", "")).lower()
-            if "annual" in name_low or "annual" in url_low: mapa_ann[num] = iss_id
-            elif "special" in name_low or "special" in url_low: mapa_spc[num] = iss_id
-            else: mapa[num] = iss_id
+
+        # El campo issues del volume se corta en 100; consultar todas las páginas.
+        offset, total_issues, paginas_vistas = 0, tot, set()
+        while (offset < total_issues or total_issues == 0) and len(paginas_vistas) < 100:
+            url_issues = (f"https://comicvine.gamespot.com/api/issues/?api_key={COMICVINE_API_KEY}"
+                          f"&format=json&filter=volume:{cv_id}&offset={offset}&limit=100"
+                          f"&field_list=id,issue_number,name,site_detail_url")
+            if url_issues in paginas_vistas: break
+            paginas_vistas.add(url_issues)
+            pagina = peticion_api_segura(url_issues)
+            resultados = (pagina or {}).get("results")
+            if not isinstance(resultados, list) or not resultados: break
+            for issue in resultados:
+                num = str(issue.get("issue_number", "")).strip().lstrip("0") or "0"
+                iss_id = issue.get("id")
+                name_low = str(issue.get("name", "")).lower()
+                url_low = str(issue.get("site_detail_url", "")).lower()
+                if "annual" in name_low or "annual" in url_low: mapa_ann[num] = iss_id
+                elif "special" in name_low or "special" in url_low: mapa_spc[num] = iss_id
+                else: mapa[num] = iss_id
+            total_issues = (pagina or {}).get("number_of_total_results") or total_issues
+            offset += len(resultados)
+            if len(resultados) < 100: break
     return (mapa, mapa_ann, mapa_spc, vol_info, pub, tot)
 
 def consultar_comic_vine_issue(issue_id):
