@@ -39,6 +39,15 @@ class AnalisisNombres(unittest.TestCase):
         self.assertTrue(cs.numero_api_coincide("133", None))
         self.assertFalse(cs.numero_api_coincide("133", "010"))
 
+    def test_ocr_tiene_timeout(self):
+        with mock.patch.object(cs, 'OCR_DISPONIBLE', True), \
+             mock.patch.object(cs, 'Image', create=True), \
+             mock.patch.object(cs, 'pytesseract', create=True) as pyt:
+            pyt.image_to_string.return_value = 'hola'
+            resultado = cs.extraer_texto_portada_ocr('/tmp/caratula.jpg')
+        self.assertEqual(resultado, 'hola')
+        self.assertEqual(pyt.image_to_string.call_args.kwargs.get('timeout'), 15)
+
     def test_patrones_cache_id_no_tocan_ids_que_contienen_el_numero(self):
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE TABLE api_cache (url TEXT)")

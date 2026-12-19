@@ -73,7 +73,7 @@ def extraer_texto_portada_ocr(ruta_imagen):
     if not OCR_DISPONIBLE or not ruta_imagen: return ""
     try:
         with Image.open(ruta_imagen) as img:
-            texto = pytesseract.image_to_string(img)
+            texto = pytesseract.image_to_string(img, timeout=15)
             return texto.strip()
     except Exception:
         return ""
