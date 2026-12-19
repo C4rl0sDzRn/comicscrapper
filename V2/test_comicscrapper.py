@@ -5,6 +5,8 @@ import json
 import sqlite3
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 import xml.etree.ElementTree as ET
@@ -617,6 +619,26 @@ class SinConfirmacion(unittest.TestCase):
                 self.assertEqual(f.read(), antes)
             self.assertEqual(os.listdir(carp), [nombre])
             conn.close()
+
+
+class ApiCache(unittest.TestCase):
+    def test_cache_evita_llamada_a_red(self):
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.execute("CREATE TABLE api_cache (url TEXT PRIMARY KEY, respuesta TEXT, timestamp REAL)")
+        conn.execute("INSERT INTO api_cache VALUES (?, ?, ?)",
+                     ("https://x/api", '{"results":[1]}', time.time()))
+        with mock.patch.multiple(cs, DB_CONN=conn, CONFIG_GENERAL={"rendimiento": {}}), \
+             mock.patch.object(cs, "urlopen") as red:
+            resultado = cs.peticion_api_segura("https://x/api")
+        self.assertEqual(resultado, {"results": [1]})
+        red.assert_not_called()
+        conn.close()
+
+    def test_metron_sin_token_no_llama(self):
+        with mock.patch.object(cs, "METRON_TOKEN", ""), \
+             mock.patch.object(cs, "urlopen") as red:
+            self.assertIsNone(cs.peticion_api_metron("https://x/api"))
+        red.assert_not_called()
 
 
 class Configurador(unittest.TestCase):
