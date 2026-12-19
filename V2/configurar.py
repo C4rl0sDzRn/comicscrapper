@@ -10,6 +10,7 @@ generales) de forma completamente integrada.
 import json
 import os
 import sys
+from getpass import getpass
 
 CONFIG_FILE = "config.json"
 
@@ -36,7 +37,6 @@ def setup_inicial():
             ).strip()
 
         config = {
-            "watchdog_enabled": False,
             "buscador_principal": "comicvine",
             "forzar_copia_seguridad": True,
             "borrar_basura": True,
@@ -90,6 +90,9 @@ def cargar_config():
                 actualizado = True
             if "claves_rar" not in config:
                 config["claves_rar"] = []
+                actualizado = True
+            if "watchdog_enabled" in config:
+                config.pop("watchdog_enabled")  # opción muerta: nadie la lee
                 actualizado = True
             if actualizado:
                 guardar_config(config)
@@ -244,6 +247,32 @@ def borrar_base_de_datos(config):
             except OSError as e:
                 print(f"❌ No se pudo borrar el archivo: {e}")
 
+def gestionar_claves_rar(config):
+    """Añade o borra contraseñas RAR sin mostrarlas en pantalla."""
+    claves = config.setdefault("claves_rar", [])
+    while True:
+        print("\n--- Contraseñas RAR (%d guardadas) ---" % len(claves))
+        for i, _ in enumerate(claves, 1):
+            print("  %d. (guardada)" % i)
+        print("  A. Añadir contraseña")
+        print("  B. Borrar contraseña")
+        print("  V. Volver")
+        accion = input("👉 Elige: ").strip().lower()
+        if accion == "a":
+            clave = getpass("👉 Contraseña: ").strip()
+            if clave:
+                claves.append(clave)
+                print("✅ Contraseña añadida.")
+        elif accion == "b":
+            numero = input("👉 Número a borrar: ").strip()
+            if numero.isdigit() and 1 <= int(numero) <= len(claves):
+                claves.pop(int(numero) - 1)
+                print("✅ Contraseña borrada.")
+        elif accion == "v":
+            break
+        else:
+            print("⚠️ Opción no reconocida.")
+
 def menu_config():
     try:
         config = cargar_config()
@@ -251,7 +280,7 @@ def menu_config():
             print("\n" + "=" * 40)
             print("⚙️ PANEL DE CONTROL PRINCIPAL")
             print("=" * 40)
-            print(f"1. [ {'X' if config.get('watchdog_enabled') else ' '} ] Activar/Desactivar Watchdog")
+            print(f"1. Gestionar Contraseñas RAR ({len(config.get('claves_rar', []))} guardadas)")
             print(f"2. Buscador principal: {config.get('buscador_principal', 'comicvine').upper()}")
             print(f"3. [ {'X' if config.get('forzar_copia_seguridad') else ' '} ] Copia de seguridad automática")
             print(f"4. [ {'X' if config.get('borrar_basura') else ' '} ] Limpieza automática de basura")
@@ -266,7 +295,7 @@ def menu_config():
             opcion = input("👉 Elige una opción: ").strip()
 
             if opcion == "1":
-                config["watchdog_enabled"] = not config.get("watchdog_enabled", False)
+                gestionar_claves_rar(config)
             elif opcion == "2":
                 nuevo_buscador = input("Introduce nuevo buscador (ej. comicvine, metron): ").strip().lower()
                 if nuevo_buscador:
