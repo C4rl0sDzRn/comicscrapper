@@ -569,5 +569,16 @@ class SinConfirmacion(unittest.TestCase):
             conn.close()
 
 
+class Configurador(unittest.TestCase):
+    def test_menu_claves_rar_anade_y_borra(self):
+        import configurar
+        config = {"claves_rar": ["vieja"]}
+        respuestas = iter(["a", "b", "1", "v"])
+        with mock.patch("builtins.input", side_effect=lambda *a: next(respuestas)), \
+             mock.patch.object(configurar, "getpass", return_value="nueva"):
+            configurar.gestionar_claves_rar(config)
+        self.assertEqual(config["claves_rar"], ["nueva"])
+
+
 if __name__ == "__main__":
     unittest.main()
