@@ -74,6 +74,27 @@ class Emparejamiento(unittest.TestCase):
         self.assertEqual(mapa, {"1": 11, "2": 12})
         self.assertIsNone(pub)
 
+    def test_paginacion_comicvine(self):
+        def api(url, *a, **k):
+            if "/api/volume/" in url:
+                return {"results": {"name": "Serie", "count_of_issues": 150,
+                                    "publisher": {"name": "DC"},
+                                    "site_detail_url": "https://comicvine.gamespot.com/serie/4050-42/"}}
+            if "/api/issues/" in url:
+                offset = int(url.split("offset=")[1].split("&")[0])
+                pagina = [{"issue_number": str(n), "id": 1000 + n, "name": "", "site_detail_url": ""}
+                          for n in range(offset + 1, min(offset + 100, 150) + 1)]
+                return {"results": pagina, "number_of_total_results": 150}
+            return None
+
+        with mock.patch.object(cs, "peticion_api_segura", side_effect=api):
+            mapa, _, _, info, pub, tot = cs.obtener_datos_volumen(42)
+
+        self.assertEqual(len(mapa), 150)
+        self.assertEqual(mapa["150"], 1150)
+        self.assertEqual(info["name"], "Serie")
+        self.assertEqual(pub, "DC")
+
 
 class Metadatos(unittest.TestCase):
     def _escribir(self, ruta, info, creditos=None):
