@@ -673,6 +673,10 @@ def resolver_issue_id_y_datos(cv_id, mt_id, numero_issue, es_annual=False, es_sp
     if es_special: return mapa_spc.get(num), vol_info, pub, tot
     return mapa.get(num), vol_info, pub, tot
 
+def patrones_cache_id(id_serie):
+    """Patrones de URL de caché que pertenecen a un ID, no a IDs que lo contienen."""
+    return (f"%-{id_serie}/%", f"%series_id={id_serie}%", f"%/series/{id_serie}/%")
+
 def numero_api_coincide(num_api, num_archivo):
     """Compara números de issue tolerando ceros a la izquierda."""
     a, b = str(num_api or "").strip().lower(), str(num_archivo or "").strip().lower()
@@ -1776,7 +1780,8 @@ def main():
                 fila = cursor.fetchone()
                 for id_serie in (fila or ()):
                     if id_serie:
-                        cursor.execute("DELETE FROM api_cache WHERE url LIKE ?", (f"%{id_serie}%",))
+                        for patron in patrones_cache_id(id_serie):
+                            cursor.execute("DELETE FROM api_cache WHERE url LIKE ?", (patron,))
 
                 if cmd == "fix":
                     if os.path.isfile(objetivo):

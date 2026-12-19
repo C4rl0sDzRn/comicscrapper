@@ -39,6 +39,18 @@ class AnalisisNombres(unittest.TestCase):
         self.assertTrue(cs.numero_api_coincide("133", None))
         self.assertFalse(cs.numero_api_coincide("133", "010"))
 
+    def test_patrones_cache_id_no_tocan_ids_que_contienen_el_numero(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE api_cache (url TEXT)")
+        urls = ["https://x/api/issue/4000-12345/", "https://x/api/volume/4050-9123/",
+                "https://x/api/issue/4000-123/", "https://metron/api/issue/?series_id=123&offset=0"]
+        conn.executemany("INSERT INTO api_cache VALUES (?)", [(u,) for u in urls])
+        for patron in cs.patrones_cache_id("123"):
+            conn.execute("DELETE FROM api_cache WHERE url LIKE ?", (patron,))
+        quedan = [r[0] for r in conn.execute("SELECT url FROM api_cache")]
+        self.assertEqual(quedan, urls[:2])
+        conn.close()
+
 
 class Emparejamiento(unittest.TestCase):
     def _candidatos(self):
