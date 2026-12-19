@@ -150,6 +150,23 @@ class Metadatos(unittest.TestCase):
                                      [{"name": "Guionista nuevo", "role": "writer"}])
         self.assertEqual(valores["Writer"], "Guionista nuevo")
 
+    def test_no_reescribe_si_el_xml_ya_esta_igual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = os.path.join(tmp, 'a.cbz')
+            with zipfile.ZipFile(ruta, "w") as z:
+                z.writestr("pagina.jpg", b"x")
+                z.writestr("ComicInfo.xml", "<ComicInfo/>")
+            info = {"issue_number": "5", "name": "Historia"}
+            conf = {"caratulas": {"guardar_como": "cbz_interno"}}
+            with mock.patch.object(cs, "CONFIG_GENERAL", conf), \
+                 mock.patch.object(cs, "traducir_texto", side_effect=lambda t: t):
+                cs.inyectar_metadatos_oficiales(ruta, info, "Serie", "1", "5", None, 0, False, False)
+                os.utime(ruta, (1000, 1000))
+                ok, _, _ = cs.inyectar_metadatos_oficiales(
+                    ruta, info, "Serie", "1", "5", None, 0, False, False)
+            self.assertTrue(ok)
+            self.assertEqual(os.path.getmtime(ruta), 1000)
+
     def test_caratula_ilegible_no_impide_escribir_el_xml(self):
         with tempfile.TemporaryDirectory() as tmp:
             ruta = os.path.join(tmp, "a.cbz")
