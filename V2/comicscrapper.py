@@ -342,10 +342,12 @@ def determinar_ttl_cache(url):
     if "/api/search/" in url or "/api/series/?name=" in url: return 90
     return 180
 
-def peticion_api_segura(url, max_reintentos=4, dias_cache=None):
+def _peticion_api_con_cache(url, headers, etiqueta, timeout, max_reintentos,
+                            dias_cache, guardar_si, espera_error, comprobar_error=False):
+    """Caché, pausa, bloqueo y reintentos compartidos por Comic Vine y Metron."""
     global DB_CONN
     if dias_cache is None: dias_cache = determinar_ttl_cache(url)
-    
+
     with DB_LOCK:
         cursor = DB_CONN.cursor()
         cursor.execute("SELECT respuesta, timestamp FROM api_cache WHERE url = ?", (url,))
@@ -362,17 +364,16 @@ def peticion_api_segura(url, max_reintentos=4, dias_cache=None):
             if row and (time.time() - row[1]) < (dias_cache * 86400):
                 return json.loads(row[0])
 
-        tprint(f"  🌐 [CV] Consultando API…")
+        tprint(f"  🌐 [{etiqueta}] Consultando API…")
         for intento in range(max_reintentos):
             try:
                 time.sleep(pausa_config)
-                req = Request(url, headers={"User-Agent": COMICVINE_USER_AGENT})
-                with urlopen(req, timeout=15) as r:
+                req = Request(url, headers=headers)
+                with urlopen(req, timeout=timeout) as r:
                     resp = json.loads(r.read().decode("utf-8"))
-                    if str(resp.get("error", "OK")).upper() != "OK": return resp
-
-                    resultados = resp.get("results")
-                    if resultados:
+                    if comprobar_error and str(resp.get("error", "OK")).upper() != "OK":
+                        return resp
+                    if guardar_si(resp):
                         with DB_LOCK:
                             cursor.execute("REPLACE INTO api_cache (url, respuesta, timestamp) VALUES (?, ?, ?)",
                                            (url, json.dumps(resp), time.time()))
@@ -382,46 +383,21 @@ def peticion_api_segura(url, max_reintentos=4, dias_cache=None):
                 if e.code == 429:
                     tprint(f"    ⏳ Rate-limit. Esperando 10 s (intento {intento+1}/{max_reintentos})…")
                     time.sleep(10)
-                else: time.sleep(3)
-            except Exception: time.sleep(3)
+                else: time.sleep(espera_error)
+            except Exception: time.sleep(espera_error)
         return None
+
+def peticion_api_segura(url, max_reintentos=4, dias_cache=None):
+    return _peticion_api_con_cache(
+        url, {"User-Agent": COMICVINE_USER_AGENT}, "CV", 15, max_reintentos, dias_cache,
+        lambda resp: bool(resp.get("results")), 3, comprobar_error=True)
 
 def peticion_api_metron(url, max_reintentos=3, dias_cache=None):
-    global DB_CONN
     if not METRON_TOKEN: return None
-    if dias_cache is None: dias_cache = determinar_ttl_cache(url)
-    
-    with DB_LOCK:
-        cursor = DB_CONN.cursor()
-        cursor.execute("SELECT respuesta, timestamp FROM api_cache WHERE url = ?", (url,))
-        row = cursor.fetchone()
-        if row and (time.time() - row[1]) < (dias_cache * 86400):
-            return json.loads(row[0])
-
-    pausa_config = CONFIG_GENERAL.get("rendimiento", {}).get("pausa_entre_peticiones_api", 1.5)
-
-    with API_LOCK:
-        with DB_LOCK:
-            cursor.execute("SELECT respuesta, timestamp FROM api_cache WHERE url = ?", (url,))
-            row = cursor.fetchone()
-            if row and (time.time() - row[1]) < (dias_cache * 86400): return json.loads(row[0])
-
-        tprint(f"  🌐 [Metron] Consultando API…")
-        for intento in range(max_reintentos):
-            try:
-                time.sleep(pausa_config)
-                req = Request(url, headers={"User-Agent": COMICVINE_USER_AGENT, "Authorization": f"Bearer {METRON_TOKEN}"})
-                with urlopen(req, timeout=10) as r:
-                    resp = json.loads(r.read().decode("utf-8"))
-                    tiene_datos = ("results" in resp and resp["results"]) or ("id" in resp)
-                    if tiene_datos:
-                        with DB_LOCK:
-                            cursor.execute("REPLACE INTO api_cache (url, respuesta, timestamp) VALUES (?, ?, ?)",
-                                           (url, json.dumps(resp), time.time()))
-                            DB_CONN.commit()
-                    return resp
-            except Exception: time.sleep(2)
-        return None
+    return _peticion_api_con_cache(
+        url, {"User-Agent": COMICVINE_USER_AGENT, "Authorization": f"Bearer {METRON_TOKEN}"},
+        "Metron", 10, max_reintentos, dias_cache,
+        lambda resp: bool(resp.get("results")) or "id" in resp, 2)
 
 def descargar_caratula_hq(url_imagen):
     if not url_imagen: return None
