@@ -989,10 +989,12 @@ def traducir_texto(texto):
 def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volumen, numero_issue_forzado, publisher_volumen, total_issues, is_annual, is_special, ruta_caratula=None, url_serie=None):
     try:
         root = None
+        xml_viejo = None
         try:
             with zipfile.ZipFile(ruta_cbz, "r") as z:
                 if "ComicInfo.xml" in z.namelist():
-                    root = ET.fromstring(z.read("ComicInfo.xml"))
+                    xml_viejo = z.read("ComicInfo.xml")
+                    root = ET.fromstring(xml_viejo)
         except Exception: pass
         
         if root is None: root = ET.Element("ComicInfo")
@@ -1093,6 +1095,15 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
                     cover_bytes = f.read()
             except OSError:
                 cover_bytes = None
+
+        # Si el XML no cambia y no hay carátula nueva, no reescribir el CBZ:
+        # cambiaría el mtime y el watchdog lo tomaría por un archivo nuevo.
+        if xml_viejo is not None and not cover_bytes:
+            def firma(xml):
+                nodo = ET.fromstring(xml)
+                return [(e.tag, (e.text or "").strip()) for e in nodo.iter()]
+            if firma(xml_viejo) == firma(xml_content):
+                return True, traducido, year
 
         with zipfile.ZipFile(ruta_cbz, "r") as z_in, zipfile.ZipFile(temp_path, "w", zipfile.ZIP_DEFLATED) as z_out:
             if cover_bytes:
