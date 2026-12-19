@@ -1343,7 +1343,12 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
             
     return None
 
-def ejecutar_motor_procesamiento(directorio):
+def _walk_raices(raices):
+    for raiz in raices:
+        yield from os.walk(raiz)
+
+def ejecutar_motor_procesamiento(directorio, carpetas=None):
+    raices = [os.path.abspath(c) for c in carpetas] if carpetas else [directorio]
     carpetas_a_renombrar_al_final = {}
     directorio = os.path.abspath(directorio)
     iniciar_db(directorio)
@@ -1351,7 +1356,7 @@ def ejecutar_motor_procesamiento(directorio):
     tprint(f"\n🚀 Iniciando escaneo profundo en: {directorio}\n")
     carpetas_sin_id = []
     
-    for root, dirs, files in os.walk(directorio, topdown=False):
+    for root, dirs, files in _walk_raices(raices):
         cbz_files = [f for f in files if f.lower().endswith((".cbz", ".cbr"))]
         if not cbz_files: continue
         
@@ -1373,7 +1378,7 @@ def ejecutar_motor_procesamiento(directorio):
                 carpetas_sin_id.append((root, sb_limpio, extraer_numero_volumen(nombre_actual)))
 
     tareas = []
-    for root, _, files in os.walk(directorio):
+    for root, _, files in _walk_raices(raices):
         cbz_files = [f for f in files if f.lower().endswith((".cbz", ".cbr"))]
         if not cbz_files: continue
         
@@ -1803,6 +1808,7 @@ def main():
             sys.exit(0)
 
         rutas_a_procesar = config.get("rutas_comics", [])
+        carpetas_a_procesar = None
         for arg in sys.argv[2:]:
             if not arg.startswith("--"):
                 if arg.lower().endswith(".zip") and os.path.isfile(arg):
@@ -1812,7 +1818,17 @@ def main():
                     tprint(f"  ⚠️  {arg} es un archivo suelto; se esperaba una carpeta o un .zip. Se omite.")
                     rutas_a_procesar = []
                 else:
-                    rutas_a_procesar = [arg]
+                    ruta_arg = os.path.abspath(arg)
+                    base = None
+                    for ruta_conf in config.get("rutas_comics", []):
+                        if ruta_arg.startswith(os.path.normpath(ruta_conf) + os.sep):
+                            base = ruta_conf
+                            break
+                    if base:
+                        rutas_a_procesar = [base]
+                        carpetas_a_procesar = [ruta_arg]
+                    else:
+                        rutas_a_procesar = [arg]
                 break
 
         for directorio_base in rutas_a_procesar:
@@ -1825,7 +1841,7 @@ def main():
             if sin_terminal: tprint("  ⏭️  Sin terminal: se omite el asistente manual.")
             if cmd == "start":
                 while True:
-                    ejecutar_motor_procesamiento(directorio_base)
+                    ejecutar_motor_procesamiento(directorio_base, carpetas_a_procesar)
                     if sin_terminal: break
                     cp, ap = escanear_solo_pendientes(directorio_base)
                     if not lanzar_asistente_manual(cp, ap, directorio_base):

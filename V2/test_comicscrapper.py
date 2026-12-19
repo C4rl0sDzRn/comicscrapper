@@ -468,6 +468,35 @@ class FlujoDesatendido(unittest.TestCase):
 
 
 class Traduccion(unittest.TestCase):
+    def test_motor_solo_procesa_la_carpeta_dada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "comics")
+            c1 = os.path.join(base, "Serie A")
+            c2 = os.path.join(base, "Serie B")
+            os.makedirs(c1)
+            os.makedirs(c2)
+            for carpeta, nombre in ((c1, "A #1.cbz"), (c2, "B #1.cbz")):
+                with zipfile.ZipFile(os.path.join(carpeta, nombre), "w") as z:
+                    z.writestr("pagina.jpg", b"x")
+            vistos = []
+            conn = sqlite3.connect(":memory:", check_same_thread=False)
+            conn.execute("CREATE TABLE archivos (ruta_relativa TEXT PRIMARY KEY, cv_id TEXT, mtime REAL)")
+            conn.execute("""CREATE TABLE series (ruta_carpeta TEXT PRIMARY KEY, cv_id TEXT, mt_id TEXT,
+                            nombre_oficial TEXT, metodo TEXT, fecha_asignacion REAL,
+                            total_intentos INTEGER DEFAULT 0, total_fallos INTEGER DEFAULT 0,
+                            sospechosa INTEGER DEFAULT 0, pendiente_confirmar INTEGER DEFAULT 0)""")
+            with mock.patch.multiple(
+                cs, DB_CONN=conn, CONFIG_GENERAL={"rendimiento": {}, "caratulas": {}},
+                iniciar_db=lambda *a: None,
+                obtener_ids_carpeta=lambda *a: (None, None),
+                asignar_id_a_carpeta_si_falta=lambda *a: (None, None),
+                procesar_un_archivo=lambda *a, **k: vistos.append(a[1])
+            ):
+                cs.ejecutar_motor_procesamiento(base, [c2])
+            self.assertEqual(vistos, ["B #1.cbz"])
+            conn.close()
+
+
     class Resp:
         def __init__(self, cuerpo): self.cuerpo = cuerpo
         def __enter__(self): return self
