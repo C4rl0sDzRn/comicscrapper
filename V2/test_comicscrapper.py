@@ -611,6 +611,25 @@ class SinConfirmacion(unittest.TestCase):
 
 
 class Configurador(unittest.TestCase):
+    def test_carga_config_quita_claves_muertas(self):
+        import configurar
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = os.path.join(tmp, 'config.json')
+            datos = {"api_keys": {"comicvine": "CV", "metron": "MT"},
+                     "watchdog_enabled": True, "buscador_principal": "comicvine",
+                     "automatizacion": {"borrar_basura": True},
+                     "watchdog": {"activo": False},
+                     "caratulas": {"descargar_caratulas_hq": False,
+                                   "busqueda_visual_por_portada": True}}
+            with open(ruta, 'w', encoding='utf-8') as f:
+                json.dump(datos, f)
+            with mock.patch.object(configurar, 'CONFIG_FILE', ruta):
+                conf = configurar.cargar_config()
+            for clave in ('watchdog_enabled', 'buscador_principal', 'automatizacion', 'watchdog'):
+                self.assertNotIn(clave, conf)
+            self.assertNotIn('busqueda_visual_por_portada', conf['caratulas'])
+            self.assertEqual(conf['api_keys']['comicvine'], 'CV')
+
     def test_menu_claves_rar_anade_y_borra(self):
         import configurar
         config = {"claves_rar": ["vieja"]}

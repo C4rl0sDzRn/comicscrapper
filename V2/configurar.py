@@ -37,7 +37,6 @@ def setup_inicial():
             ).strip()
 
         config = {
-            "buscador_principal": "comicvine",
             "forzar_copia_seguridad": True,
             "borrar_basura": True,
             "claves_rar": [],
@@ -91,8 +90,15 @@ def cargar_config():
             if "claves_rar" not in config:
                 config["claves_rar"] = []
                 actualizado = True
-            if "watchdog_enabled" in config:
-                config.pop("watchdog_enabled")  # opción muerta: nadie la lee
+            # Claves que ningún código lee: se quitan al cargar un config antiguo.
+            for clave_muerta in ("watchdog_enabled", "buscador_principal",
+                                 "automatizacion", "watchdog"):
+                if clave_muerta in config:
+                    config.pop(clave_muerta)
+                    actualizado = True
+            caratulas = config.get("caratulas", {})
+            if isinstance(caratulas, dict) and "busqueda_visual_por_portada" in caratulas:
+                caratulas.pop("busqueda_visual_por_portada")
                 actualizado = True
             if actualizado:
                 guardar_config(config)
@@ -281,15 +287,14 @@ def menu_config():
             print("⚙️ PANEL DE CONTROL PRINCIPAL")
             print("=" * 40)
             print(f"1. Gestionar Contraseñas RAR ({len(config.get('claves_rar', []))} guardadas)")
-            print(f"2. Buscador principal: {config.get('buscador_principal', 'comicvine').upper()}")
-            print(f"3. [ {'X' if config.get('forzar_copia_seguridad') else ' '} ] Copia de seguridad automática")
-            print(f"4. [ {'X' if config.get('borrar_basura') else ' '} ] Limpieza automática de basura")
-            print(f"5. Gestionar Rutas de Cómics ({len(config.get('rutas_comics', []))} configuradas)")
-            print(f"6. Gestionar API Keys")
-            print(f"7. Gestionar Rendimiento / Multihilo")
-            print(f"8. Gestionar Carátulas HQ")
-            print(f"9. Borrar Base de Datos local (Peligro)")
-            print(f"10. Salir")
+            print(f"2. [ {'X' if config.get('forzar_copia_seguridad') else ' '} ] Copia de seguridad automática")
+            print(f"3. [ {'X' if config.get('borrar_basura') else ' '} ] Limpieza automática de basura")
+            print(f"4. Gestionar Rutas de Cómics ({len(config.get('rutas_comics', []))} configuradas)")
+            print(f"5. Gestionar API Keys")
+            print(f"6. Gestionar Rendimiento / Multihilo")
+            print(f"7. Gestionar Carátulas HQ")
+            print(f"8. Borrar Base de Datos local (Peligro)")
+            print(f"9. Salir")
             print("=" * 40)
 
             opcion = input("👉 Elige una opción: ").strip()
@@ -297,24 +302,20 @@ def menu_config():
             if opcion == "1":
                 gestionar_claves_rar(config)
             elif opcion == "2":
-                nuevo_buscador = input("Introduce nuevo buscador (ej. comicvine, metron): ").strip().lower()
-                if nuevo_buscador:
-                    config["buscador_principal"] = nuevo_buscador
-            elif opcion == "3":
                 config["forzar_copia_seguridad"] = not config.get("forzar_copia_seguridad", False)
-            elif opcion == "4":
+            elif opcion == "3":
                 config["borrar_basura"] = not config.get("borrar_basura", False)
-            elif opcion == "5":
+            elif opcion == "4":
                 gestionar_rutas(config)
-            elif opcion == "6":
+            elif opcion == "5":
                 gestionar_apis(config)
-            elif opcion == "7":
+            elif opcion == "6":
                 gestionar_rendimiento(config)
-            elif opcion == "8":
+            elif opcion == "7":
                 gestionar_caratulas(config)
-            elif opcion == "9":
+            elif opcion == "8":
                 borrar_base_de_datos(config)
-            elif opcion == "10":
+            elif opcion == "9":
                 guardar_config(config)
                 print("👋 Saliendo. Configuración guardada.")
                 break
