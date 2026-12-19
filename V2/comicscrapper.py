@@ -1081,23 +1081,43 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
         conf_caratulas = CONFIG_GENERAL.get("caratulas", {})
         guardar_como = conf_caratulas.get("guardar_como", "cbz_interno")
 
+        # La carátula es opcional: si no se puede leer, se inyecta igualmente el XML.
+        cover_bytes = None
+        if ruta_caratula and guardar_como == "cbz_interno":
+            try:
+                with open(ruta_caratula, "rb") as f:
+                    cover_bytes = f.read()
+            except OSError:
+                cover_bytes = None
+
         with zipfile.ZipFile(ruta_cbz, "r") as z_in, zipfile.ZipFile(temp_path, "w", zipfile.ZIP_DEFLATED) as z_out:
-            if ruta_caratula and guardar_como == "cbz_interno" and os.path.exists(ruta_caratula):
-                z_out.write(ruta_caratula, "0000_Cover_HQ.jpg")
+            if cover_bytes:
+                z_out.writestr("0000_Cover_HQ.jpg", cover_bytes)
                 seen_files.add("0000_Cover_HQ.jpg")
                 
             for item in z_in.infolist():
                 if item.filename == "ComicInfo.xml" or ".DS_Store" in item.filename or os.path.basename(item.filename).startswith("._"): continue
                 if item.filename not in seen_files:
-                    z_out.writestr(item, z_in.read(item.filename))
+                    try:
+                        datos = z_in.read(item.filename)
+                    except (KeyError, OSError):
+                        continue
+                    z_out.writestr(item, datos)
                     seen_files.add(item.filename)
             z_out.writestr("ComicInfo.xml", xml_content)
-            
+
+        # No reemplazar el CBZ original si el temporal salió corrupto.
+        with zipfile.ZipFile(temp_path, "r") as z_check:
+            if z_check.testzip() is not None or "ComicInfo.xml" not in z_check.namelist():
+                raise ValueError("CBZ temporal corrupto")
         os.replace(temp_path, ruta_cbz)
 
         if ruta_caratula and guardar_como == "carpeta_externa" and os.path.exists(ruta_caratula):
-            ruta_cover_externo = os.path.join(os.path.dirname(ruta_cbz), "cover.jpg")
-            if not os.path.exists(ruta_cover_externo): shutil.copy(ruta_caratula, ruta_cover_externo)
+            try:
+                ruta_cover_externo = os.path.join(os.path.dirname(ruta_cbz), "cover.jpg")
+                if not os.path.exists(ruta_cover_externo): shutil.copy(ruta_caratula, ruta_cover_externo)
+            except OSError:
+                pass
 
         return True, traducido, year
     except Exception:

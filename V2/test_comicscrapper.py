@@ -101,6 +101,47 @@ class Metadatos(unittest.TestCase):
                                      [{"name": "Guionista nuevo", "role": "writer"}])
         self.assertEqual(valores["Writer"], "Guionista nuevo")
 
+    def test_caratula_ilegible_no_impide_escribir_el_xml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = os.path.join(tmp, "a.cbz")
+            with zipfile.ZipFile(ruta, "w") as z:
+                z.writestr("pagina.jpg", b"x")
+            caratula = tempfile.mkdtemp(suffix=".jpg")  # existe, pero open() falla
+            conf = {"caratulas": {"guardar_como": "cbz_interno"}}
+            with mock.patch.object(cs, "CONFIG_GENERAL", conf), \
+                 mock.patch.object(cs, "traducir_texto", side_effect=lambda t: t):
+                ok, _, _ = cs.inyectar_metadatos_oficiales(
+                    ruta, {"issue_number": "1", "name": "Historia"}, "Serie", "1", "1",
+                    None, 0, False, False, caratula)
+            self.assertTrue(ok)
+            with zipfile.ZipFile(ruta) as z:
+                self.assertIn("ComicInfo.xml", z.namelist())
+            os.rmdir(caratula)
+
+    def test_no_reemplaza_el_cbz_si_el_temporal_sale_corrupto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = os.path.join(tmp, "a.cbz")
+            with zipfile.ZipFile(ruta, "w") as z:
+                z.writestr("pagina.jpg", b"x")
+            with open(ruta, "rb") as f:
+                antes = f.read()
+            real_testzip = zipfile.ZipFile.testzip
+
+            def testzip_roto(self):
+                if self.filename.endswith(".tmp_xml"):
+                    return "pagina.jpg"
+                return real_testzip(self)
+
+            with mock.patch.object(zipfile.ZipFile, "testzip", testzip_roto), \
+                 mock.patch.object(cs, "traducir_texto", side_effect=lambda t: t):
+                ok, _, _ = cs.inyectar_metadatos_oficiales(
+                    ruta, {"issue_number": "1", "name": "Historia"}, "Serie", "1", "1",
+                    None, 0, False, False)
+            self.assertFalse(ok)
+            with open(ruta, "rb") as f:
+                self.assertEqual(f.read(), antes)
+            self.assertFalse(os.path.exists(ruta + ".tmp_xml"))
+
 
 class Kavita(unittest.TestCase):
     def test_subcarpeta_y_etiquetas_de_evento(self):
