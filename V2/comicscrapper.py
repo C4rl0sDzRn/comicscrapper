@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import signal
 import tempfile
 import threading
 import concurrent.futures
@@ -59,6 +60,32 @@ DB_CONN = None
 DB_LOCK = threading.RLock()
 API_LOCK = threading.Lock()
 PRINT_LOCK = threading.Lock()
+CARPETAS_LOCK = threading.Lock()  # Protege carpetas_a_renombrar_al_final
+
+# Señal de apagado para el watchdog
+APAGANDO = False
+
+def manejar_senal(signum, frame):
+    global APAGANDO
+    APAGANDO = True
+    tprint("  Señal de apagado recibida. Finalizando ordenadamente...")
+
+# Registrar manejadores de señal
+signal.signal(signal.SIGINT, manejar_senal)
+signal.signal(signal.SIGTERM, manejar_senal)
+CARPETAS_LOCK = threading.Lock()  # Protege carpetas_a_renombrar_al_final
+
+# Señal de apagado para el watchdog
+APAGANDO = False
+
+def manejar_senal(signum, frame):
+    global APAGANDO
+    APAGANDO = True
+    tprint("  Señal de apagado recibida. Finalizando ordenadamente...")
+
+# Registrar manejadores de señal
+signal.signal(signal.SIGINT, manejar_senal)
+signal.signal(signal.SIGTERM, manejar_senal)
 
 def tprint(mensaje, imprimir_consola=True):
     """Escribe en el log y, opcionalmente, de forma segura en la consola."""
@@ -1410,7 +1437,8 @@ def ejecutar_motor_procesamiento(directorio, carpetas=None):
                         res = futuro.result()
                         if res:
                             root_r, nombre_r, v_num_r = res
-                            carpetas_a_renombrar_al_final[root_r] = (nombre_r, v_num_r)
+                            with CARPETAS_LOCK:
+                                carpetas_a_renombrar_al_final[root_r] = (nombre_r, v_num_r)
             else:
                 tprint(f"\n⚡ Activando MODO MULTIHILO ({max_hilos} núcleos simultáneos)...")
                 with concurrent.futures.ThreadPoolExecutor(max_workers=max_hilos) as executor:
@@ -1419,7 +1447,8 @@ def ejecutar_motor_procesamiento(directorio, carpetas=None):
                         res = futuro.result()
                         if res:
                             root_r, nombre_r, v_num_r = res
-                            carpetas_a_renombrar_al_final[root_r] = (nombre_r, v_num_r)
+                            with CARPETAS_LOCK:
+                                carpetas_a_renombrar_al_final[root_r] = (nombre_r, v_num_r)
         else:
             for t in tareas:
                 res = procesar_un_archivo(*t, True) # Modo tradicional hilo único
@@ -1833,15 +1862,17 @@ def main():
             sin_terminal = "--no-input" in sys.argv or not sys.stdin.isatty()
             if sin_terminal: tprint("  ⏭️  Sin terminal: se omite el asistente manual.")
             if cmd == "start":
-                while True:
+                while not APAGANDO:
                     ejecutar_motor_procesamiento(directorio_base, carpetas_a_procesar)
                     if sin_terminal: break
+                    if APAGANDO:
+                        break
                     cp, ap = escanear_solo_pendientes(directorio_base)
                     if not lanzar_asistente_manual(cp, ap, directorio_base):
                         break
             elif cmd == "review":
                 if sin_terminal: continue
-                while True:
+                while not APAGANDO:
                     cp, ap = escanear_solo_pendientes(directorio_base)
                     if lanzar_asistente_manual(cp, ap, directorio_base):
                         ejecutar_motor_procesamiento(directorio_base)
