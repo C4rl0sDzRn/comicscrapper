@@ -577,6 +577,7 @@ def obtener_datos_volumen(cv_id):
         if isinstance(res, list): res = res[0] if res else {}
         vol_info["name"] = res.get("name")
         vol_info["site_detail_url"] = res.get("site_detail_url")
+        vol_info["deck"] = res.get("deck", "")
         tot = res.get("count_of_issues") or 0
         if res.get("publisher"): pub = res.get("publisher").get("name")
 
@@ -620,6 +621,7 @@ def obtener_datos_volumen_metron(mt_id):
     if data_series:
         vol_info["name"] = data_series.get("name")
         vol_info["site_detail_url"] = data_series.get("resource_url") or f"https://metron.cloud/series/{mt_id}/"
+        vol_info["volume"] = data_series.get("volume")
         tot = data_series.get("issue_count", 0)
         pub = (data_series.get("publisher") or {}).get("name")
         url_issues = f"https://metron.cloud/api/issue/?series_id={mt_id}"
@@ -674,6 +676,10 @@ def resolver_issue_id_y_datos(cv_id, mt_id, numero_issue, es_annual=False, es_sp
     num = str(numero_issue).lstrip("0") or "0"
     if es_annual: return mapa_ann.get(num), vol_info, pub, tot
     if es_special: return mapa_spc.get(num), vol_info, pub, tot
+    # Extraer numero de volumen del deck o del API
+    if not vol_info.get("numero_volumen"):
+        m_vol = re.search(r"(?i)volume\s+(\d+)", vol_info.get("deck", "") or "")
+        if m_vol: vol_info["numero_volumen"] = int(m_vol.group(1))
     return mapa.get(num), vol_info, pub, tot
 
 def patrones_cache_id(id_serie):
@@ -1039,6 +1045,7 @@ def inyectar_metadatos_oficiales(ruta_cbz, info_issue, serie_nombre, numero_volu
                 
         set_tag("Series", serie_nombre)
         if not is_annual and numero_volumen: set_tag("Volume", str(numero_volumen))
+        elif not is_annual and info_issue.get("volume", {}).get("numero_volumen"): set_tag("Volume", str(info_issue["volume"]["numero_volumen"]))
         set_tag("Number", str(info_issue.get("issue_number") or numero_issue_forzado or "1").strip())
         if total_issues and int(total_issues) > 0: set_tag("Count", str(total_issues))
         
@@ -1231,6 +1238,7 @@ def procesar_un_archivo(root, file, directorio_base, cbz_files_list, cv_id_carp,
         sb_limpia = limpiar_nombre_serie(sb)
         sb_pura = re.sub(r"(?i)\bvol\.?\s*\d+", "", sb_limpia).strip()
         v_num = extraer_numero_volumen(nombre_carpeta_actual)
+        # El volumen tambien puede venir del API si el folder no lo tiene
         
         iss_id_exp = extraer_issue_id_explicito(file)
         if not iss_id_exp:
@@ -1493,7 +1501,7 @@ def ejecutar_motor_procesamiento(directorio, carpetas=None):
 
             if vol: nuevo_nombre_hijo = f"Vol {vol}"
             elif es_dos_niveles: nuevo_nombre_hijo = os.path.basename(old_root_actual)
-            else: nuevo_nombre_hijo = titulo_limpio
+            else: nuevo_nombre_hijo = titulo_limpio if titulo_limpio else os.path.basename(old_root_actual)
 
             nuevo_root = os.path.join(padre_actual, nuevo_nombre_hijo)
 
