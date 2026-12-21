@@ -938,21 +938,27 @@ def convertir_real_cbr_a_cbz(ruta_archivo):
             tprint(f"  🔒 No se pudo extraer {os.path.basename(ruta_archivo)}: RAR protegido, contraseña no en la lista o archivo dañado. Se deja intacto.")
             return ruta_archivo
 
-        with zipfile.ZipFile(ruta_cbz, "w", zipfile.ZIP_DEFLATED) as z_out:
+        ruta_temp_zip = ruta_cbz + ".conv_tmp"
+        with zipfile.ZipFile(ruta_temp_zip, "w", zipfile.ZIP_DEFLATED) as z_out:
             for ruta_img in archivos_extraidos:
                 z_out.write(ruta_img, os.path.relpath(ruta_img, temp_dir).replace(os.sep, "/"))
 
         shutil.rmtree(temp_dir)
         try:
-            with zipfile.ZipFile(ruta_cbz, "r") as z_check:
+            with zipfile.ZipFile(ruta_temp_zip, "r") as z_check:
                 if z_check.testzip() is not None: raise ValueError("CBZ corrupto")
         except Exception:
-            if os.path.exists(ruta_cbz): os.remove(ruta_cbz)
+            if os.path.exists(ruta_temp_zip): os.remove(ruta_temp_zip)
             return ruta_archivo
-        os.remove(ruta_archivo)
+        os.replace(ruta_temp_zip, ruta_cbz)
+        # Un .cbz que en realidad era RAR tiene el mismo path de origen y destino:
+        # borrarlo aquí destruiría el fichero recién convertido.
+        if os.path.normpath(ruta_cbz) != os.path.normpath(ruta_archivo):
+            os.remove(ruta_archivo)
         return ruta_cbz
     except Exception:
-        if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
+        if 'temp_dir' in locals() and os.path.exists(temp_dir): shutil.rmtree(temp_dir)
+        if 'ruta_temp_zip' in locals() and os.path.exists(ruta_temp_zip): os.remove(ruta_temp_zip)
     return ruta_archivo
 
 def traducir_texto(texto):
