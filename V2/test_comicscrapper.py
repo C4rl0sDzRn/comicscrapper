@@ -396,6 +396,25 @@ class ZipY7z(unittest.TestCase):
             self.assertEqual(raiz, os.path.join(bib, "Taskmaster"))
             self.assertEqual(len(os.listdir(os.path.join(bib, "Taskmaster", "Vol 3"))), 3)
 
+    def test_rar_con_extension_cbz_no_se_borra(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = os.path.join(tmp, 'Serie #002.cbz')
+            with open(ruta, 'wb') as f:
+                f.write(b'Rar!\x1a\x07\x01\x00')
+
+            def falso_unrar(cmd, *a, **k):
+                with open(os.path.join(cmd[-1], 'pagina.jpg'), 'wb') as f:
+                    f.write(b'x')
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(cs.subprocess, 'run', side_effect=falso_unrar), \
+                 mock.patch.object(cs, 'CONFIG_GENERAL', {'claves_rar': []}):
+                resultado = cs.convertir_real_cbr_a_cbz(ruta)
+
+            self.assertEqual(resultado, ruta)
+            with zipfile.ZipFile(ruta) as z:
+                self.assertIn('pagina.jpg', z.namelist())
+
     def test_7z_prueba_contrasenas_de_la_lista(self):
         with tempfile.TemporaryDirectory() as tmp:
             cbr = os.path.join(tmp, "ejemplo.cbr")
